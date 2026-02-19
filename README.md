@@ -14,7 +14,8 @@
 8. [Redis管道Pipeline](#8-redis管道pipeline)
 9. [Redis主从复制](#9-redis主从复制)
 10. [Redis哨兵与集群](#10-redis哨兵与集群)
-11. [项目架构图](#11-项目架构图)
+11. [Redis在秒杀场景的高级应用](#11-redis在秒杀场景的高级应用)
+12. [项目架构图](#12-项目架构图)
 
 ---
 
@@ -452,7 +453,317 @@ sentinel:
 
 ---
 
-## 11. 项目架构图
+## 11. Redis在秒杀场景的高级应用
+
+> Redis在秒杀等高并发场景下不仅仅用作缓存，还有很多强大的功能。本章节详细介绍Redis在秒杀场景中的10大应用。
+
+### 11.1 限流
+
+#### 11.1.1 什么是限流？
+限流是指限制请求频率，防止系统被海量请求压垮。在秒杀场景中，限流可以保护后端系统不被瞬间的高并发请求击垮。
+
+#### 11.1.2 限流算法
+
+| 算法 | 原理 | 优点 | 缺点 | 本项目实现 |
+|------|------|------|------|----------|
+| 固定窗口 | 每个时间窗口限制固定数量 | 简单 | 边界有突刺 | 否 |
+| 滑动窗口 | 滑动的时间窗口 | 精确 | 实现复杂 | 否 |
+| 令牌桶 | 固定速率添加令牌 | 允许突发流量 | 实现复杂 | **是** |
+| 漏桶 | 固定速率消费请求 | 流量平滑 | 不允许突发 | 否 |
+
+#### 11.1.3 通俗理解
+- **令牌桶**：就像景区入口的检票口，固定时间放一批人进去，进去后可以随便逛
+- **漏桶**：就像自来水龙头，滴水的速度是固定的，不管有多少水龙头进来
+
+#### 11.1.4 代码实现
+```java
+// 位置: service/RateLimitService.java:38
+public boolean tryAcquire(String key, int maxRequests, int timeWindow) {
+    // 使用Lua脚本保证原子性
+    String script = 
+        "local current = redis.call('incr', KEYS[1]) " +
+        "if current == 1 then " +
+        "    redis.call('expire', KEYS[1], ARGV[1]) " +
+        "end " +
+        "if current > tonumber(ARGV[2]) then " +
+        "    return 0 " +
+        "end " +
+        "return 1";
+    
+    // 执行限流逻辑...
+}
+```
+
+#### 11.1.5 代码位置
+| 功能 | 文件位置 | 行号 |
+|------|---------|------|
+| 令牌桶限流 | `RateLimitService.java` | 38-58 |
+| 滑动窗口限流 | `RateLimitService.java` | 66-100 |
+| 基于IP限流 | `RateLimitService.java` | 108-116 |
+| 基于用户限流 | `RateLimitService.java` | 124-132 |
+
+---
+
+### 11.2 计数器
+
+#### 11.2.1 什么是计数器？
+计数器用于统计各种数据，如页面访问量（PV）、独立访客数（UV）、抢购次数、成功率等。
+
+#### 11.2.2 Redis计数器实现原理
+- **String类型**：使用INCR命令原子递增，适合简单计数
+- **Set类型**：使用集合存储用户ID，自动去重，适合UV统计
+- **HyperLogLog**：使用概率算法，适合海量数据统计，占用内存极小
+
+#### 11.2.3 通俗理解
+- **PV**：就像博物馆的入场人数计数器，每进去一个人就+1
+- **UV**：就像博物馆的visitor卡，每人一张卡，卡片不重复
+- **HyperLogLog**：就像用一杯水估算游泳池的人数，虽然有误差但很快
+
+#### 11.2.4 代码实现
+```java
+// 位置: service/CounterService.java:43
+// 记录页面PV
+public long incrementPv(String pageId) {
+    String key = PV_KEY + pageId + ":" + getTodayKey();
+    Long count = redisTemplate.opsForValue().increment(key);
+    redisTemplate.expire(key, 7, TimeUnit.DAYS); // 保留7天
+    return count != null ? count : 0;
+}
+
+// 位置: service/CounterService.java:62
+// 记录UV（独立访客）- 使用Set自动去重
+public long addUv(Long userId, String pageId) {
+    String key = UV_KEY + pageId + ":" + getTodayKey();
+    Long count = redisTemplate.opsForSet().add(key, userId.toString());
+    return count != null ? count : 0;
+}
+
+// 位置: service/CounterService.java:119
+// 使用HyperLogLog统计在线人数
+public long getOnlineCount(String activityId) {
+    String key = "online:" + activityId;
+    Long count = redisTemplate.opsForHyperLogLog().size(key);
+    return count != null ? count : 0;
+}
+```
+
+#### 11.2.5 代码位置
+| 功能 | 文件位置 | 行号 |
+|------|---------|------|
+| PV统计 | `CounterService.java` | 43-52 |
+| UV统计 | `CounterService.java` | 62-73 |
+| 订单数统计 | `CounterService.java` | 82-91 |
+| 成功率统计 | `CounterService.java` | 100-118 |
+| HyperLogLog在线统计 | `CounterService.java` | 127-136 |
+
+---
+
+### 11.3 消息队列
+
+#### 11.3.1 什么是消息队列？
+消息队列是一种异步通信机制，用于将请求暂时存储，然后由后台系统慢慢处理。在秒杀场景中，可以将瞬时的大量请求排队处理，起到削峰填谷的作用。
+
+#### 11.3.2 Redis消息队列实现
+
+| 实现方式 | 原理 | 优点 | 缺点 | 适用场景 |
+|---------|------|------|------|---------|
+| List | LPUSH + RPOP | 简单可靠 | 无广播 | 单消费者 |
+| Pub/Sub | 发布订阅 | 实时性好 | 无持久化 | 实时通知 |
+| Stream | 新版消息队列 | 功能完善 | 复杂度高 | 企业级应用 |
+
+#### 11.3.3 通俗理解
+- **List队列**：就像餐厅的取号机，先取号排队，叫号取餐
+- **Pub/Sub**：就像广播，有人说话所有人都能听到
+- **Stream**：就像快递公司的物流系统，可以追踪每个包裹
+
+#### 11.3.4 代码实现
+```java
+// 位置: service/MessageQueueService.java:38
+// 发送秒杀消息到队列
+public boolean sendSeckillMessage(Long userId, Long goodsId) {
+    String queueKey = QUEUE_KEY + goodsId;
+    String message = userId + ":" + goodsId + ":" + System.currentTimeMillis();
+    
+    // 使用List实现消息队列
+    Long size = redisTemplate.opsForList().rightPush(queueKey, message);
+    return true;
+}
+
+// 位置: service/MessageQueueService.java:139
+// 延迟消息队列（使用Sorted Set实现）
+public void sendDelayMessage(String message, long delayMs) {
+    String delayKey = "mq:delay:seckill";
+    long executeTime = System.currentTimeMillis() + delayMs;
+    
+    // 使用Sorted Set，score为执行时间戳
+    redisTemplate.opsForZSet().add(delayKey, message, executeTime);
+}
+```
+
+#### 11.3.5 代码位置
+| 功能 | 文件位置 | 行号 |
+|------|---------|------|
+| 消息入队 | `MessageQueueService.java` | 38-56 |
+| 消息消费 | `MessageQueueService.java` | 65-88 |
+| 死信队列 | `MessageQueueService.java` | 97-118 |
+| 延迟消息 | `MessageQueueService.java` | 139-154 |
+
+---
+
+### 11.4 排行榜
+
+#### 11.4.1 什么是排行榜？
+排行榜用于展示销售排名、抢购速度排名等。Redis的ZSet（有序集合）是实现排行榜的最佳选择。
+
+#### 11.4.2 ZSet实现原理
+- 每个元素关联一个分数（score）
+- 元素按分数排序
+- 支持快速插入、删除、查找
+
+#### 11.4.3 通俗理解
+- 就像奥运会的奖牌榜，谁的分高谁排前面，而且更新很快
+
+#### 11.4.4 代码实现
+```java
+// 位置: service/RankingService.java:31
+// 更新商品销量排行
+public void incrementGoodsSales(Long goodsId, double increment) {
+    String rankingKey = GOODS_RANKING_KEY + "sales";
+    // ZSet自动按分数排序
+    redisTemplate.opsForZSet().incrementScore(rankingKey, goodsId.toString(), increment);
+}
+
+// 位置: service/RankingService.java:50
+// 获取排行榜前N名
+public Set<Object> getSeckillTopList(int limit) {
+    String rankingKey = GOODS_RANKING_KEY + "sales";
+    // 倒序获取
+    return redisTemplate.opsForZSet().reverseRange(rankingKey, 0, limit - 1);
+}
+```
+
+#### 11.4.5 代码位置
+| 功能 | 文件位置 | 行号 |
+|------|---------|------|
+| 更新销量 | `RankingService.java` | 31-37 |
+| 获取排行 | `RankingService.java` | 50-65 |
+| 获取排名 | `RankingService.java` | 74-79 |
+| 记录购买时间 | `RankingService.java` | 88-101 |
+
+---
+
+### 11.5 验证码
+
+#### 11.5.1 什么是验证码？
+验证码用于防止恶意刷接口、保护系统安全。常见的验证码有短信验证码和图形验证码。
+
+#### 11.5.2 Redis存储验证码原理
+- 生成随机验证码
+- 存储到Redis，设置过期时间
+- 验证时比对，验证成功后删除
+
+#### 11.5.3 通俗理解
+- 就像酒店的门卡，有时间限制，过期了就不能开门
+
+#### 11.5.4 代码实现
+```java
+// 位置: service/CaptchaService.java:38
+// 生成短信验证码
+public String generateSmsCaptcha(String phone, String ip) {
+    // 检查获取次数（防刷）
+    if (!checkCaptchaCount(ip)) {
+        return null;
+    }
+    
+    // 生成6位数字验证码
+    String captcha = generateCaptcha(CAPTCHA_LENGTH);
+    
+    // 存储到Redis，5分钟过期
+    String key = CAPTCHA_KEY + "sms:" + phone;
+    redisTemplate.opsForValue().set(key, captcha, CAPTCHA_EXPIRE, TimeUnit.SECONDS);
+    
+    return captcha;
+}
+```
+
+#### 11.5.5 代码位置
+| 功能 | 文件位置 | 行号 |
+|------|---------|------|
+| 短信验证码生成 | `CaptchaService.java` | 38-63 |
+| 短信验证码验证 | `CaptchaService.java` | 72-89 |
+| 图形验证码生成 | `CaptchaService.java` | 98-118 |
+| 图形验证码验证 | `CaptchaService.java` | 127-145 |
+
+---
+
+### 11.6 分布式ID生成
+
+#### 11.6.1 什么是分布式ID？
+在分布式系统中，每个订单都需要一个唯一的ID。Redis的INCR命令可以生成唯一的递增ID。
+
+#### 11.6.2 ID生成算法
+
+| 算法 | 原理 | 优点 | 缺点 | 本项目实现 |
+|------|------|------|------|----------|
+| Redis INCR | 原子递增 | 简单高效 | 单点问题 | **是** |
+| 雪花算法 | 时间戳+机器ID+序列号 | 高性能 | 需要配置 | **是** |
+| UUID | 随机字符串 | 本地生成 | 无序且长 | 是 |
+
+#### 11.6.3 通俗理解
+- **INCR**：就像银行叫号机，每来一个客户，号码+1，保证唯一
+- **雪花算法**：就像身份证号，出生地+出生日期+顺序，含义丰富
+
+#### 11.6.4 代码实现
+```java
+// 位置: service/OrderIdGeneratorService.java:33
+// 生成唯一订单号
+public String generateOrderId() {
+    long timestamp = System.currentTimeMillis();
+    
+    // Redis原子递增
+    String dateKey = ORDER_ID_KEY + getTodayKey();
+    Long sequence = redisTemplate.opsForValue().increment(dateKey);
+    
+    // 拼接：时间戳 + 业务标识 + 序列号 + 随机数
+    String orderId = String.format("%d1000%09d%02d", timestamp, sequence, random);
+    
+    return orderId;
+}
+
+// 位置: service/OrderIdGeneratorService.java:161
+// 雪花算法实现
+public long generateIdBySnowflake(int dataCenterId, int machineId) {
+    SnowflakeIdGenerator generator = new SnowflakeIdGenerator(dataCenterId, machineId);
+    return generator.nextId();
+}
+```
+
+#### 11.6.5 代码位置
+| 功能 | 文件位置 | 行号 |
+|------|---------|------|
+| 基础订单号生成 | `OrderIdGeneratorService.java` | 33-60 |
+| Lua脚本生成 | `OrderIdGeneratorService.java` | 69-95 |
+| 批量生成 | `OrderIdGeneratorService.java` | 104-113 |
+| 雪花算法 | `OrderIdGeneratorService.java` | 123-161 |
+
+---
+
+### 11.7 秒杀场景Redis功能汇总
+
+| 功能 | 作用 | 使用的数据结构 | 代码文件 |
+|------|------|---------------|---------|
+| 限流 | 防止系统被高并发击垮 | String (INCR) | `RateLimitService.java` |
+| 计数器 | 统计PV、UV、销量等 | String/Set/HyperLogLog | `CounterService.java` |
+| 消息队列 | 异步处理、削峰填谷 | List/Stream | `MessageQueueService.java` |
+| 排行榜 | 销售排名、抢购速度 | ZSet | `RankingService.java` |
+| 验证码 | 防刷接口、保护系统 | String | `CaptchaService.java` |
+| ID生成 | 订单号、唯一标识 | String (INCR) | `OrderIdGeneratorService.java` |
+| 缓存 | 商品信息、库存 | String | `SeckillServiceImpl.java` |
+| 分布式锁 | 保证原子性操作 | String | `RedissonDistributedLock.java` |
+
+---
+
+## 12. 项目架构图
 
 ### 11.1 整体架构
 ```
@@ -504,6 +815,12 @@ sentinel:
 | `lock/RedissonDistributedLock.java` | 分布式锁实现 | 分布式锁 |
 | `service/SeckillServiceImpl.java` | 核心业务逻辑 | 缓存问题、管道 |
 | `service/CachePreheatService.java` | 缓存预热 | 缓存预热 |
+| `service/RateLimitService.java` | 限流服务 | **限流算法** |
+| `service/CounterService.java` | 计数器服务 | **PV/UV/HyperLogLog** |
+| `service/MessageQueueService.java` | 消息队列服务 | **削峰填谷** |
+| `service/RankingService.java` | 排行榜服务 | **ZSet有序集合** |
+| `service/CaptchaService.java` | 验证码服务 | **防刷** |
+| `service/OrderIdGeneratorService.java` | 订单号生成 | **分布式ID** |
 | `util/RedisUtil.java` | Redis工具类 | 管道、事务 |
 | `test/SeckillServiceTest.java` | 单元测试 | 测试 |
 
