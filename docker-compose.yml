@@ -7,7 +7,7 @@ services:
     container_name: seckill-redis
     ports:
       - "6380:6379"
-    command: redis-server --appendonly yes
+    command: redis-server --maxmemory-policy allkeys-lru --appendonly yes --save 60 1 --save 300 10
     volumes:
       - redis-data:/data
     networks:
