@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- 升级Spring Boot 3.x和JDK 21 (91695c6)
 
 ### Added
 - Redis秒杀场景高级应用 (7e78e3d)
