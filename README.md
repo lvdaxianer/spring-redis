@@ -120,6 +120,93 @@ try {
 }
 ```
 
+### 8. 缓存预热
+
+**问题描述**: 秒杀活动开始前，需要将热点数据提前加载到缓存。
+
+**解决方案**:
+- 定时预热 (每5分钟)
+- 手动触发预热
+- 秒杀开始前集中预热
+
+```java
+@Scheduled(fixedRate = 5 * 60 * 1000)
+public void preheatCache() {
+    // 将即将开始和正在进行的秒杀商品预热到Redis
+}
+```
+
+### 9. 缓存与数据库一致性
+
+**问题描述**: 缓存和数据库数据不一致。
+
+**解决方案**: 延迟双删
+
+```java
+// 延迟双删
+public void delayedDoubleDelete(String key, Runnable dbUpdate, long delayMs) {
+    // 1. 删除缓存
+    redisTemplate.delete(key);
+    // 2. 更新数据库
+    dbUpdate.run();
+    // 3. 延迟删除缓存
+    new Thread(() -> {
+        Thread.sleep(delayMs);
+        redisTemplate.delete(key);
+    }).start();
+}
+```
+
+### 10. 管道优化 (Pipeline)
+
+**问题描述**: 大量Redis操作时，网络往返延迟影响性能。
+
+**解决方案**: 使用Pipeline批量执行命令
+
+```java
+// 管道批量操作
+redisTemplate.executePipelined(new SessionCallback<Object>() {
+    @Override
+    public Object execute(RedisOperations operations) {
+        operations.opsForValue().set(key1, value1);
+        operations.opsForValue().set(key2, value2);
+        operations.opsForValue().set(key3, value3);
+        return null;
+    }
+});
+```
+
+### 11. 大Key优化
+
+**问题描述**: 过大的Key会影响Redis性能。
+
+**解决方案**:
+- 避免存储过大的对象
+- 渐进式删除大Key
+- 监控报警
+
+```java
+// 渐进式删除大Key
+public void gradualDelete(String key) {
+    new Thread(() -> {
+        redisTemplate.delete(key);
+    }).start();
+}
+```
+
+### 12. Redis内存淘汰策略
+
+**问题描述**: 内存不足时的数据处理策略。
+
+**解决方案**: 配置合适的淘汰策略
+
+```yaml
+# docker-compose.yml 配置
+command: redis-server --maxmemory-policy allkeys-lru --appendonly yes
+```
+
+推荐策略: `allkeys-lru` (最近最少使用)
+
 ## 项目结构
 
 ```
@@ -142,7 +229,10 @@ src/
 │   │   ├── repository/        # 数据访问层
 │   │   ├── service/           # 业务逻辑
 │   │   │   ├── SeckillService.java
-│   │   │   └── SeckillServiceImpl.java
+│   │   │   ├── SeckillServiceImpl.java
+│   │   │   └── CachePreheatService.java
+│   │   ├── util/              # 工具类
+│   │   │   └── RedisUtil.java
 │   │   └── SeckillApplication.java
 │   └── resources/
 │       └── application.yml
@@ -170,7 +260,7 @@ src/
 docker-compose up -d
 
 # 或手动启动
-docker run -d --name redis -p 6379:6379 redis:7-alpine
+docker run -d --name redis -p 6380:6379 redis:7-alpine --maxmemory-policy allkeys-lru --appendonly yes
 ```
 
 ### 2. 配置 MySQL
@@ -216,12 +306,26 @@ mvn test
 mvn test -Dtest=SeckillServiceTest
 ```
 
+## 单元测试覆盖
+
+- testPreventOversell_StockZero: 防止超卖-库存为0
+- testPreventOversell_StockSufficient: 防止超卖-库存充足
+- testOnePersonOneOrder_DuplicateOrder: 一人一单-重复订单
+- testInitGoodsToRedis: 初始化商品到Redis
+- testGetSeckillResult_Exists: 获取秒杀结果-存在
+- testGetSeckillResult_NotExists: 获取秒杀结果-不存在
+- testDistributedLock_AcquireFailed: 分布式锁-获取失败
+- testSeckillTime_NotStarted: 秒杀时间-未开始
+- testSeckillTime_Ended: 秒杀时间-已结束
+- testOnePersonOneOrder_DbRecordExists: 一人一单-数据库记录存在
+
 ## 注意事项
 
 1. **Redis 连接**: 确保 Redis 已正确配置并启动
 2. **数据库初始化**: JPA 会自动创建表结构
 3. **分布式锁超时**: 根据业务设置合理的锁超时时间
 4. **库存预热**: 建议在秒杀开始前预热库存到 Redis
+5. **内存淘汰策略**: 生产环境建议使用 `allkeys-lru`
 
 ## 扩展建议
 
@@ -229,3 +333,4 @@ mvn test -Dtest=SeckillServiceTest
 2. 使用 Lua 脚本保证 Redis 原子性
 3. 添加限流组件 (Sentinel/Guava RateLimiter)
 4. 前后端分离，添加验证码防刷
+5. 使用 Redis 哨兵或集群模式保证高可用
