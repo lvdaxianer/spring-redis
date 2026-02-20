@@ -43,7 +43,7 @@ public class SeckillServiceImpl implements SeckillService {
     private static final String SECKILL_USER_KEY = "seckill:user:";
 
     private static final long SECKILL_EXPIRE_TIME = 3600;
-    private static final int SECKILL_WAIT_TIME = 1000;
+    private static final int SECKILL_WAIT_TIME = 500;
 
     @Autowired
     private SeckillGoodsRepository seckillGoodsRepository;
@@ -59,6 +59,9 @@ public class SeckillServiceImpl implements SeckillService {
 
     @Autowired
     private DistributedLock distributedLock;
+
+    @Autowired
+    private LuaScriptService luaScriptService;
 
     @Value("${seckill.goods.limit:1}")
     private Integer defaultSeckillLimit;
@@ -78,63 +81,59 @@ public class SeckillServiceImpl implements SeckillService {
             return -1L;
         }
 
-        // 2. 分布式锁 - 保证原子性操作（先获取锁，再检查一人一单）
-        String lockKey = "seckill:lock:" + goodsId;
+        // 2. 防止一人多单 - Redis层检查
+        String userOrderKey = SECKILL_USER_KEY + userId + ":" + goodsId;
+        Boolean userOrderExists = redisTemplate.hasKey(userOrderKey);
+        if (Boolean.TRUE.equals(userOrderExists)) {
+            logger.warn("用户已下单, userId: {}, goodsId: {}", userId, goodsId);
+            return -1L;
+        }
+
+        // 3. Lua脚本原子扣减库存（无需锁，真正并发）
+        Long stockResult = luaScriptService.decrementStock(goodsId);
+        if (stockResult < 0) {
+            if (stockResult == -1L) {
+                logger.warn("商品库存key不存在, goodsId: {}", goodsId);
+            } else if (stockResult == -2L) {
+                logger.warn("商品库存不足, goodsId: {}", goodsId);
+            }
+            return -1L;
+        }
+
+        // 4. 分布式锁 - 只处理一人一单和订单创建（粒度更小）
+        String lockKey = "seckill:user:lock:" + userId + ":" + goodsId;
         boolean lockAcquired = distributedLock.tryLock(lockKey, SECKILL_EXPIRE_TIME, SECKILL_WAIT_TIME);
 
         if (!lockAcquired) {
+            // 一人一单检查失败，回滚库存
+            luaScriptService.rollbackStock(goodsId);
             logger.warn("获取锁失败, userId: {}, goodsId: {}", userId, goodsId);
             return 0L;
         }
 
         try {
-            // 3. 防止一人多单 - Redis层检查
-            String userOrderKey = SECKILL_USER_KEY + userId + ":" + goodsId;
-            Boolean userOrderExists = redisTemplate.hasKey(userOrderKey);
-            if (Boolean.TRUE.equals(userOrderExists)) {
-                logger.warn("用户已下单, userId: {}, goodsId: {}", userId, goodsId);
-                return -1L;
-            }
-
-            // 4. 库存检查 - 使用Redis原子操作 (防止超卖)
-            String stockKey = SECKILL_GOODS_STOCK_KEY + goodsId;
-            Object stockObj = redisTemplate.opsForValue().get(stockKey);
-            int stock = stockObj != null ? Integer.parseInt(stockObj.toString()) : goods.getStockCount();
-
-            if (stock <= 0) {
-                logger.warn("商品库存不足, goodsId: {}, stock: {}", goodsId, stock);
-                return -1L;
-            }
-
-            // 5. 一人一单检查 - 数据库层 (一人一单)
+            // 5. 一人一单检查 - 数据库层
             SeckillOrder existingOrder = seckillOrderRepository.findByUserIdAndGoodsId(userId, goodsId);
             if (existingOrder != null) {
+                // 回滚库存
+                luaScriptService.rollbackStock(goodsId);
                 logger.warn("用户已秒杀过该商品, userId: {}, goodsId: {}", userId, goodsId);
                 return -1L;
             }
 
-            // 6. 扣减库存 - Redis原子操作
-            Long remainingStock = redisTemplate.opsForValue().decrement(stockKey);
-            if (remainingStock == null || remainingStock < 0) {
-                // 库存不足，回滚Redis
-                redisTemplate.opsForValue().increment(stockKey);
-                logger.warn("Redis库存扣减失败, goodsId: {}", goodsId);
-                return -1L;
-            }
-
-            // 7. 异步创建订单
+            // 6. 创建订单
             Order order = createOrder(userId, goods);
             if (order == null) {
-                // 订单创建失败，回滚Redis
-                redisTemplate.opsForValue().increment(stockKey);
+                // 订单创建失败，回滚库存
+                luaScriptService.rollbackStock(goodsId);
                 logger.warn("订单创建失败, userId: {}, goodsId: {}", userId, goodsId);
                 return -1L;
             }
 
-            // 8. 记录用户订单 - 防止缓存穿透
+            // 7. 记录用户订单
             redisTemplate.opsForValue().set(userOrderKey, order.getId(), SECKILL_EXPIRE_TIME, TimeUnit.SECONDS);
 
-            // 9. 记录秒杀结果
+            // 8. 记录秒杀结果
             String resultKey = SECKILL_RESULT_KEY + userId + ":" + goodsId;
             redisTemplate.opsForValue().set(resultKey, order.getId(), SECKILL_EXPIRE_TIME, TimeUnit.SECONDS);
 
