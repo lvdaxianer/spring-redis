@@ -65,6 +65,17 @@ class SeckillServiceConcurrencyTest {
         
         redisTemplate.delete("seckill:goods:" + TEST_GOODS_ID);
         redisTemplate.delete("seckill:stock:" + TEST_GOODS_ID);
+        
+        for (int i = 0; i < 20; i++) {
+            redisTemplate.delete("seckill:user:" + (20000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:result:" + (20000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:user:" + (30000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:result:" + (30000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:user:" + (40000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:result:" + (40000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:user:" + (50000L + i) + ":" + TEST_GOODS_ID);
+            redisTemplate.delete("seckill:result:" + (50000L + i) + ":" + TEST_GOODS_ID);
+        }
     }
 
     void initTestGoods(int stockCount) {

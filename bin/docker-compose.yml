@@ -1,0 +1,26 @@
+version: '3.8'
+
+services:
+  # Redis 服务
+  redis:
+    image: redis:7-alpine
+    container_name: seckill-redis
+    ports:
+      - "6380:6379"
+    command: redis-server --maxmemory-policy allkeys-lru --appendonly yes --save 60 1 --save 300 10
+    volumes:
+      - redis-data:/data
+    networks:
+      - seckill-network
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+networks:
+  seckill-network:
+    driver: bridge
+
+volumes:
+  redis-data:

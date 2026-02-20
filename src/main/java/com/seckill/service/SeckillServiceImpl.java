@@ -65,6 +65,9 @@ public class SeckillServiceImpl implements SeckillService {
     @Autowired
     private LuaScriptService luaScriptService;
 
+    @Autowired
+    private MessageQueueService messageQueueService;
+
     @Value("${seckill.goods.limit:1}")
     private Integer defaultSeckillLimit;
 
@@ -108,11 +111,11 @@ public class SeckillServiceImpl implements SeckillService {
         String resultKey = SECKILL_RESULT_KEY + userId + ":" + goodsId;
         redisTemplate.opsForValue().set(resultKey, orderId, SECKILL_EXPIRE_TIME, TimeUnit.SECONDS);
 
-        // 4. 异步创建订单
+        // 4. 发送消息到队列，异步创建订单（消息队列保证不丢单）
         try {
-            createOrderAsync(userId, goods, orderId);
+            messageQueueService.sendOrderMessage(userId, goodsId, orderId, goods.getSeckillPrice());
         } catch (Exception e) {
-            logger.error("异步创建订单失败, userId: {}, goodsId: {}, orderId: {}", userId, goodsId, orderId, e);
+            logger.error("消息发送失败, userId: {}, goodsId: {}, orderId: {}", userId, goodsId, orderId, e);
         }
 
         logger.info("秒杀成功, userId: {}, goodsId: {}, orderId: {}", userId, goodsId, orderId);

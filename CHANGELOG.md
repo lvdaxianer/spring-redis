@@ -6,7 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
 ### Changed
+- 异步创建订单，加快秒杀响应速度 (c351316)
+
+- Lua脚本实现库存扣减+一人一单原子操作 (bd40151)
+
+### Changed
+- 使用Lua脚本优化秒杀性能 (2200eb4)
+
+- 添加并发测试用例，验证多线程秒杀场景 (5aef393)
+
+### Changed
+- 修复Code Review发现的问题 (1658b4b)
+
+- 完善README每个知识点的详细讲解 (f408968)
+
+### Added
+- 添加集成测试，使用真实MySQL和Redis进行测试 (e5686fa)
+
+- 移除docker-compose中的MySQL，使用本地MySQL (852f788)
+
+### Changed
+- 更新README增加Redis原理详解 (b20b1f6)
+
 - 升级Spring Boot 3.x和JDK 21 (91695c6)
 
 ### Added
