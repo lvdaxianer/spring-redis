@@ -2,6 +2,7 @@ package com.seckill.repository;
 
 import com.seckill.model.SeckillOrder;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -20,4 +21,8 @@ public interface SeckillOrderRepository extends JpaRepository<SeckillOrder, Long
 
     @Query("SELECT COUNT(so) FROM SeckillOrder so WHERE so.userId = :userId AND so.goodsId = :goodsId")
     int countByUserIdAndGoodsId(@Param("userId") Long userId, @Param("goodsId") Long goodsId);
+
+    @Modifying
+    @Query("DELETE FROM SeckillOrder so WHERE so.goodsId = :goodsId")
+    void deleteByGoodsId(@Param("goodsId") Long goodsId);
 }

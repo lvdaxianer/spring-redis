@@ -40,4 +40,11 @@ public interface SeckillService {
      * @return 商品详情
      */
     Object getGoodsDetail(Long goodsId);
+
+    /**
+     * 初始化秒杀商品数据到Redis
+     *
+     * @param goodsId 商品ID
+     */
+    void initSeckillGoodsToRedis(Long goodsId);
 }

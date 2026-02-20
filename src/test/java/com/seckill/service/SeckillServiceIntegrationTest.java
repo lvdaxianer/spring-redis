@@ -11,10 +11,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,13 +25,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * @date 2024
  */
 @SpringBootTest
+@Transactional
 class SeckillServiceIntegrationTest {
 
     @Autowired
     private SeckillService seckillService;
-
-    @Autowired
-    private SeckillServiceImpl seckillServiceImpl;
 
     @Autowired
     private SeckillGoodsRepository seckillGoodsRepository;
@@ -56,26 +54,9 @@ class SeckillServiceIntegrationTest {
     }
 
     void clearTestData() {
-        List<SeckillOrder> seckillOrders = seckillOrderRepository.findAll();
-        for (SeckillOrder so : seckillOrders) {
-            if (so.getGoodsId().equals(TEST_GOODS_ID)) {
-                seckillOrderRepository.delete(so);
-            }
-        }
-        
-        List<Order> orders = orderRepository.findAll();
-        for (Order o : orders) {
-            if (o.getGoodsId().equals(TEST_GOODS_ID)) {
-                orderRepository.delete(o);
-            }
-        }
-        
-        List<SeckillGoods> goodsList = seckillGoodsRepository.findAll();
-        for (SeckillGoods sg : goodsList) {
-            if (sg.getGoodsId().equals(TEST_GOODS_ID)) {
-                seckillGoodsRepository.delete(sg);
-            }
-        }
+        seckillOrderRepository.deleteByGoodsId(TEST_GOODS_ID);
+        orderRepository.deleteByGoodsId(TEST_GOODS_ID);
+        seckillGoodsRepository.deleteByGoodsId(TEST_GOODS_ID);
         
         redisTemplate.delete("seckill:goods:" + TEST_GOODS_ID);
         redisTemplate.delete("seckill:stock:" + TEST_GOODS_ID);
@@ -98,7 +79,7 @@ class SeckillServiceIntegrationTest {
         goods.setStatus(1);
         seckillGoodsRepository.save(goods);
         
-        seckillServiceImpl.initSeckillGoodsToRedis(TEST_GOODS_ID);
+        seckillService.initSeckillGoodsToRedis(TEST_GOODS_ID);
     }
 
     /**

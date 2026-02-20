@@ -39,7 +39,6 @@ public class SeckillServiceImpl implements SeckillService {
 
     private static final String SECKILL_GOODS_STOCK_KEY = "seckill:stock:";
     private static final String SECKILL_GOODS_KEY = "seckill:goods:";
-    private static final String SECKILL_ORDER_KEY = "seckill:order:";
     private static final String SECKILL_RESULT_KEY = "seckill:result:";
     private static final String SECKILL_USER_KEY = "seckill:user:";
 
@@ -65,7 +64,6 @@ public class SeckillServiceImpl implements SeckillService {
     private Integer defaultSeckillLimit;
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public Long seckill(Long userId, Long goodsId) {
         // 1. 验证秒杀时间
         SeckillGoods goods = getSeckillGoods(goodsId);
@@ -202,17 +200,16 @@ public class SeckillServiceImpl implements SeckillService {
         boolean lockAcquired = distributedLock.tryLock(lockKey, 5000, 500);
 
         if (!lockAcquired) {
-            // 等待后重试从缓存获取
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            cachedGoods = redisTemplate.opsForValue().get(goodsKey);
-            if (cachedGoods != null && !"NULL".equals(cachedGoods.toString())) {
-                if (cachedGoods instanceof SeckillGoods) {
-                    return (SeckillGoods) cachedGoods;
+            // 等待后重试从缓存获取（使用自旋而非sleep，减少资源消耗）
+            int spinCount = 0;
+            while (spinCount < 3) {
+                cachedGoods = redisTemplate.opsForValue().get(goodsKey);
+                if (cachedGoods != null && !"NULL".equals(cachedGoods.toString())) {
+                    if (cachedGoods instanceof SeckillGoods) {
+                        return (SeckillGoods) cachedGoods;
+                    }
                 }
+                spinCount++;
             }
             return null;
         }
