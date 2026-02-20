@@ -17,7 +17,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -82,7 +84,6 @@ public class SeckillServiceImpl implements SeckillService {
         }
 
         // 2. Lua脚本原子操作：库存扣减 + 用户订单检查
-        // 一次性完成库存扣减和一人一单检查，保证原子性
         Long luaResult = luaScriptService.decrementStockWithOrderCheck(
             goodsId, 
             userId, 
@@ -102,22 +103,64 @@ public class SeckillServiceImpl implements SeckillService {
         }
 
         // 3. Lua脚本执行成功，库存已扣减、用户标记已设置
-        // 创建订单
-        Order order = createOrder(userId, goods);
-        if (order == null) {
-            // 订单创建失败，回滚库存和用户标记
-            luaScriptService.rollbackStock(goodsId);
-            luaScriptService.rollbackUserOrder(userId, goodsId);
-            logger.warn("订单创建失败, userId: {}, goodsId: {}", userId, goodsId);
-            return -1L;
+        // 先记录秒杀结果（快速响应）
+        long orderId = generateOrderId();
+        String resultKey = SECKILL_RESULT_KEY + userId + ":" + goodsId;
+        redisTemplate.opsForValue().set(resultKey, orderId, SECKILL_EXPIRE_TIME, TimeUnit.SECONDS);
+
+        // 4. 异步创建订单
+        try {
+            createOrderAsync(userId, goods, orderId);
+        } catch (Exception e) {
+            logger.error("异步创建订单失败, userId: {}, goodsId: {}, orderId: {}", userId, goodsId, orderId, e);
         }
 
-        // 4. 记录秒杀结果
-        String resultKey = SECKILL_RESULT_KEY + userId + ":" + goodsId;
-        redisTemplate.opsForValue().set(resultKey, order.getId(), SECKILL_EXPIRE_TIME, TimeUnit.SECONDS);
+        logger.info("秒杀成功, userId: {}, goodsId: {}, orderId: {}", userId, goodsId, orderId);
+        return orderId;
+    }
 
-        logger.info("秒杀成功, userId: {}, goodsId: {}, orderId: {}", userId, goodsId, order.getId());
-        return order.getId();
+    /**
+     * 生成订单ID
+     */
+    private long generateOrderId() {
+        return System.currentTimeMillis() + new Random().nextInt(10000);
+    }
+
+    /**
+     * 异步创建订单（使用CompletableFuture）
+     */
+    public void createOrderAsync(Long userId, SeckillGoods goods, long orderId) {
+        CompletableFuture.runAsync(() -> {
+            try {
+                Order order = Order.builder()
+                        .id(orderId)
+                        .userId(userId)
+                        .goodsId(goods.getGoodsId())
+                        .goodsName(goods.getGoodsName())
+                        .goodsCount(1)
+                        .goodsPrice(goods.getSeckillPrice())
+                        .orderChannel(1)
+                        .status(0)
+                        .createDate(LocalDateTime.now())
+                        .build();
+
+                order = orderRepository.save(order);
+
+                SeckillOrder seckillOrder = SeckillOrder.builder()
+                        .userId(userId)
+                        .orderId(orderId)
+                        .goodsId(goods.getGoodsId())
+                        .goodsName(goods.getGoodsName())
+                        .goodsCount(1)
+                        .goodsPrice(goods.getSeckillPrice())
+                        .createDate(LocalDateTime.now())
+                        .build();
+
+                seckillOrderRepository.save(seckillOrder);
+            } catch (Exception e) {
+                logger.error("异步创建订单失败, userId: {}, goodsId: {}, orderId: {}", userId, goods.getGoodsId(), orderId, e);
+            }
+        });
     }
 
     @Override
