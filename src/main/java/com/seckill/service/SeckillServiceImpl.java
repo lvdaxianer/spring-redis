@@ -43,7 +43,7 @@ public class SeckillServiceImpl implements SeckillService {
     private static final String SECKILL_USER_KEY = "seckill:user:";
 
     private static final long SECKILL_EXPIRE_TIME = 3600;
-    private static final int SECKILL_WAIT_TIME = 100;
+    private static final int SECKILL_WAIT_TIME = 1000;
 
     @Autowired
     private SeckillGoodsRepository seckillGoodsRepository;
@@ -78,15 +78,7 @@ public class SeckillServiceImpl implements SeckillService {
             return -1L;
         }
 
-        // 2. 防止一人多单 - Redis层检查 (缓存穿透防护)
-        String userOrderKey = SECKILL_USER_KEY + userId + ":" + goodsId;
-        Boolean userOrderExists = redisTemplate.hasKey(userOrderKey);
-        if (Boolean.TRUE.equals(userOrderExists)) {
-            logger.warn("用户已下单, userId: {}, goodsId: {}", userId, goodsId);
-            return -1L;
-        }
-
-        // 3. 分布式锁 - 保证原子性操作
+        // 2. 分布式锁 - 保证原子性操作（先获取锁，再检查一人一单）
         String lockKey = "seckill:lock:" + goodsId;
         boolean lockAcquired = distributedLock.tryLock(lockKey, SECKILL_EXPIRE_TIME, SECKILL_WAIT_TIME);
 
@@ -96,6 +88,14 @@ public class SeckillServiceImpl implements SeckillService {
         }
 
         try {
+            // 3. 防止一人多单 - Redis层检查
+            String userOrderKey = SECKILL_USER_KEY + userId + ":" + goodsId;
+            Boolean userOrderExists = redisTemplate.hasKey(userOrderKey);
+            if (Boolean.TRUE.equals(userOrderExists)) {
+                logger.warn("用户已下单, userId: {}, goodsId: {}", userId, goodsId);
+                return -1L;
+            }
+
             // 4. 库存检查 - 使用Redis原子操作 (防止超卖)
             String stockKey = SECKILL_GOODS_STOCK_KEY + goodsId;
             Object stockObj = redisTemplate.opsForValue().get(stockKey);

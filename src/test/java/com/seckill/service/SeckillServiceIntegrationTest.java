@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -53,10 +54,16 @@ class SeckillServiceIntegrationTest {
         initTestGoods();
     }
 
+    @org.springframework.transaction.annotation.Transactional
     void clearTestData() {
-        seckillOrderRepository.deleteByGoodsId(TEST_GOODS_ID);
-        orderRepository.deleteByGoodsId(TEST_GOODS_ID);
-        seckillGoodsRepository.deleteByGoodsId(TEST_GOODS_ID);
+        List<SeckillOrder> seckillOrders = seckillOrderRepository.findByGoodsId(TEST_GOODS_ID);
+        seckillOrderRepository.deleteAll(seckillOrders);
+        
+        List<Order> orders = orderRepository.findByGoodsId(TEST_GOODS_ID);
+        orderRepository.deleteAll(orders);
+        
+        List<SeckillGoods> goodsList = seckillGoodsRepository.findAllByGoodsId(TEST_GOODS_ID);
+        seckillGoodsRepository.deleteAll(goodsList);
         
         redisTemplate.delete("seckill:goods:" + TEST_GOODS_ID);
         redisTemplate.delete("seckill:stock:" + TEST_GOODS_ID);

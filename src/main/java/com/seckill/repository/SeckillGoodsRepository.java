@@ -24,11 +24,9 @@ public interface SeckillGoodsRepository extends JpaRepository<SeckillGoods, Long
     @Query("SELECT sg FROM SeckillGoods sg WHERE sg.goodsId = :goodsId")
     SeckillGoods findByGoodsId(@Param("goodsId") Long goodsId);
 
+    List<SeckillGoods> findAllByGoodsId(Long goodsId);
+
     @Modifying
     @Query("UPDATE SeckillGoods sg SET sg.stockCount = sg.stockCount - 1 WHERE sg.goodsId = :goodsId AND sg.stockCount > 0")
     int decreaseStock(@Param("goodsId") Long goodsId);
-
-    @Modifying
-    @Query("DELETE FROM SeckillGoods sg WHERE sg.goodsId = :goodsId")
-    void deleteByGoodsId(@Param("goodsId") Long goodsId);
 }
