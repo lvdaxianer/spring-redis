@@ -71,6 +71,21 @@ public class SeckillServiceImpl implements SeckillService {
     @Value("${seckill.goods.limit:1}")
     private Integer defaultSeckillLimit;
 
+    /**
+     * 秒杀实现 - 方案B：Lua + 消息队列 + 最终补偿
+     * 
+     * 流程：
+     * 1. Lua脚本扣减Redis库存 + 标记用户（原子操作）
+     * 2. 发送消息到消息队列
+     * 3. 消费者异步创建订单
+     * 4. 定时对账发现差异自动补偿
+     * 
+     * 优点：高性能 + 最终一致性
+     * 
+     * @param userId 用户ID
+     * @param goodsId 商品ID
+     * @return 订单ID，-1表示失败
+     */
     @Override
     public Long seckill(Long userId, Long goodsId) {
         // 1. 验证秒杀时间
