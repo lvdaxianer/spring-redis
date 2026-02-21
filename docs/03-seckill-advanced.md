@@ -390,12 +390,129 @@ public String generateUuid() {
 |------|------|---------------|---------|
 | 限流 | 防止系统被高并发击垮 | String (INCR) | `RateLimitService.java` |
 | 计数器 | 统计PV、UV、销量等 | String/Set/HyperLogLog | `CounterService.java` |
-| 消息队列 | 异步处理、削峰填谷 | List/Stream | `MessageQueueService.java` |
+| 消息队列 | 异步处理、削峰填谷 | Stream | `MessageQueueService.java` + `OrderMessageConsumer.java` |
 | 排行榜 | 销售排名、抢购速度 | ZSet | `RankingService.java` |
 | 验证码 | 防刷接口、保护系统 | String | `CaptchaService.java` |
 | ID生成 | 订单号、唯一标识 | String (INCR) | `OrderIdGeneratorService.java` |
 | 缓存 | 商品信息、库存 | String | `SeckillServiceImpl.java` |
 | 分布式锁 | 保证原子性操作 | String | `RedissonDistributedLock.java` |
+
+### 12.8 消息队列补偿机制
+
+#### 12.8.1 什么是消息补偿？
+
+消息补偿是指当消息消费者处理失败时，通过一定机制保证消息最终被正确处理。常见方案：
+- 死信队列（DLQ）：失败消息进入专门队列，人工处理
+- 重试机制：失败消息重新入队，多次重试后仍失败则进入DLQ
+
+#### 12.8.2 本项目实现
+
+```java
+// 位置: consumer/OrderMessageConsumer.java
+@Component
+public class OrderMessageConsumer {
+
+    private static final String STREAM_KEY = "seckill:order:stream";
+    private static final String GROUP_NAME = "seckill-group";
+    private static final String CONSUMER_NAME = "order-consumer-1";
+    private static final String DLQ_KEY = "seckill:order:dlq";
+
+    /**
+     * 初始化消费者组并启动监听
+     */
+    @PostConstruct
+    public void init() {
+        createConsumerGroup();
+        startConsumer();
+    }
+
+    /**
+     * 处理消息流程：
+     * 1. 读取Stream消息
+     * 2. 解析消息内容
+     * 3. 创建MySQL订单
+     * 4. 确认消息（ACK）
+     * 5. 失败则发送到死信队列
+     */
+    private void processMessage(MapRecord<String, Object, Object> message) {
+        try {
+            // 解析消息
+            Map<Object, Object> data = message.getValue();
+            Long userId = Long.valueOf(data.get("userId").toString());
+            Long goodsId = Long.valueOf(data.get("goodsId").toString());
+            Long orderId = Long.valueOf(data.get("orderId").toString());
+            BigDecimal seckillPrice = new BigDecimal(data.get("seckillPrice").toString());
+
+            // 创建订单
+            Order order = new Order();
+            order.setId(orderId);
+            order.setUserId(userId);
+            order.setGoodsId(goodsId);
+            // ... 设置其他字段
+            orderRepository.save(order);
+
+            // 确认消息
+            redisTemplate.opsForStream().acknowledge(STREAM_KEY, GROUP_NAME, message.getId());
+
+        } catch (Exception e) {
+            // 发送消息到死信队列
+            sendToDLQ(message, "PROCESS_FAILED");
+            // 仍然确认消息，避免重复消费
+            redisTemplate.opsForStream().acknowledge(STREAM_KEY, GROUP_NAME, message.getId());
+        }
+    }
+
+    /**
+     * 发送到死信队列
+     */
+    private void sendToDLQ(MapRecord<String, Object, Object> message, String reason) {
+        Map<Object, Object> data = message.getValue();
+        data.put("reason", reason);
+        data.put("failedTime", System.currentTimeMillis());
+        redisTemplate.opsForList().rightPush(DLQ_KEY, data);
+    }
+}
+```
+
+#### 12.8.3 消息流程图
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        消息队列补偿流程                                │
+└─────────────────────────────────────────────────────────────────────┘
+
+  1. 秒杀请求                                                           │
+     ↓                                                                  │
+  2. Lua脚本扣库存 + 用户标记                                           │
+     ↓                                                                  │
+  3. 生成订单ID                                                         │
+     ↓                                                                  │
+  4. sendOrderMessage() 发送消息到Stream                               │
+     ↓                                                                  │
+  ┌──────────────────────────────────────────────────────────────────┐  │
+  │                    OrderMessageConsumer                          │  │
+  │  5. 读取Stream消息                                               │  │
+  │     ↓                                                            │  │
+  │  6. 解析消息内容 (userId, goodsId, orderId)                     │  │
+  │     ↓                                                            │  │
+  │  7. 创建MySQL订单                                                │  │
+  │     ↓          ↓                                                 │  │
+  │   成功         失败                                               │  │
+  │     ↓          ↓                                                 │  │
+  │  8. ACK确认    9. 发送到DLQ死信队列                            │  │
+  └──────────────────────────────────────────────────────────────────┘  │
+     ↓                                                                  │
+ 10. 返回订单ID给用户                                                  │
+```
+
+#### 12.8.4 关键点
+
+| 特性 | 说明 |
+|------|------|
+| **消费者组** | 支持多消费者并行消费，提高处理能力 |
+| **消息确认** | 成功处理后ACK，避免重复消费 |
+| **死信队列** | 失败消息进入DLQ，便于人工处理 |
+| **幂等性** | 数据库唯一索引防止重复创建订单 |
 
 ---
 
