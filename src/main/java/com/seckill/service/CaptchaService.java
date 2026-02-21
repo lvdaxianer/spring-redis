@@ -6,7 +6,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -30,15 +31,16 @@ public class CaptchaService {
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
 
-    private final Random random = new Random();
+    private final ConcurrentHashMap<String, Object> ipLocks = new ConcurrentHashMap<>();
 
     /**
      * 生成短信验证码
      * 
      * 原理：
-     * 1. 生成6位随机数字验证码
-     * 2. 存储到Redis，设置过期时间
-     * 3. 限制每个IP每天获取次数，防止被刷
+     * 1. 使用IP分段锁保证同一IP串行执行
+     * 2. 生成6位随机数字验证码
+     * 3. 存储到Redis，设置过期时间
+     * 4. 限制每个IP每天获取次数，防止被刷
      * 
      * @param phone 手机号
      * @param ip 客户端IP
@@ -47,27 +49,32 @@ public class CaptchaService {
      * 代码位置: 本文件
      */
     public String generateSmsCaptcha(String phone, String ip) {
-        // 检查获取次数限制
-        if (!checkCaptchaCount(ip)) {
-            logger.warn("验证码获取次数超限, ip: {}", ip);
-            return null;
-        }
+        // 获取当前IP的锁对象，实现分段锁
+        Object lock = ipLocks.computeIfAbsent(ip, k -> new Object());
+        
+        synchronized (lock) {
+            // 检查获取次数限制
+            if (!checkCaptchaCount(ip)) {
+                logger.warn("验证码获取次数超限, ip: {}", ip);
+                return null;
+            }
 
-        // 生成6位数字验证码
-        String captcha = generateCaptcha(CAPTCHA_LENGTH);
-        
-        // 存储验证码
-        String key = CAPTCHA_KEY + "sms:" + phone;
-        redisTemplate.opsForValue().set(key, captcha, CAPTCHA_EXPIRE, TimeUnit.SECONDS);
-        
-        // 更新获取次数
-        incrementCaptchaCount(ip);
-        
-        // 记录日志（生产环境应该调用短信发送接口）
-        logger.info("短信验证码已生成, phone: {}, captcha: {}", phone, captcha);
-        
-        // 测试环境返回验证码
-        return captcha;
+            // 生成6位数字验证码
+            String captcha = generateCaptcha(CAPTCHA_LENGTH);
+            
+            // 存储验证码
+            String key = CAPTCHA_KEY + "sms:" + phone;
+            redisTemplate.opsForValue().set(key, captcha, CAPTCHA_EXPIRE, TimeUnit.SECONDS);
+            
+            // 更新获取次数
+            incrementCaptchaCount(ip);
+            
+            // 记录日志（生产环境应该调用短信发送接口）
+            logger.info("短信验证码已生成, phone: {}, captcha: {}", phone, captcha);
+            
+            // 测试环境返回验证码
+            return captcha;
+        }
     }
 
     /**
@@ -231,11 +238,11 @@ public class CaptchaService {
         
         for (int i = 0; i < length; i++) {
             if (onlyNumber) {
-                captcha.append(random.nextInt(10));
+                captcha.append(ThreadLocalRandom.current().nextInt(10));
             } else {
                 // 数字+字母
                 String chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-                captcha.append(chars.charAt(random.nextInt(chars.length())));
+                captcha.append(chars.charAt(ThreadLocalRandom.current().nextInt(chars.length())));
             }
         }
         

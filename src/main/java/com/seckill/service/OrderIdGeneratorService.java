@@ -134,6 +134,12 @@ public class OrderIdGeneratorService {
     }
 
     /**
+     * 雪花算法ID生成器缓存
+     */
+    private final java.util.Map<String, SnowflakeIdGenerator> snowflakeGeneratorCache = 
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
      * 基于雪花算法生成ID（分布式环境）
      * 
      * 原理：
@@ -148,7 +154,10 @@ public class OrderIdGeneratorService {
      * 代码位置: 本文件
      */
     public long generateIdBySnowflake(int dataCenterId, int machineId) {
-        SnowflakeIdGenerator generator = new SnowflakeIdGenerator(dataCenterId, machineId);
+        String key = dataCenterId + "-" + machineId;
+        SnowflakeIdGenerator generator = snowflakeGeneratorCache.computeIfAbsent(
+            key, k -> new SnowflakeIdGenerator(dataCenterId, machineId)
+        );
         return generator.nextId();
     }
 
