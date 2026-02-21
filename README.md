@@ -2,6 +2,11 @@
 
 > 这是一份让小白也能看懂Redis的实战教程，通过电商秒杀场景来讲解Redis的核心知识点。即使你之前完全没接触过Redis，也能通过这个教程和项目学会Redis的核心用法。
 
+## 文档语言
+
+- **中文文档**: [README.md](./README.md) (默认)
+- **English Docs**: [README_en.md](./README_en.md)
+
 ## 目录
 
 ### 第一部分：Redis基础
